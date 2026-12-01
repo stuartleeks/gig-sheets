@@ -198,8 +198,19 @@ sets:
 			if err := yaml.Unmarshal([]byte(gigYAML), &gig); err != nil {
 				t.Fatalf("unmarshal gig: %v", err)
 			}
+			var config Config
+			if err := yaml.Unmarshal([]byte(`
+songs:
+  - nickname: Opening
+    title: Overture
+  - nickname: Middle
+  - nickname: Closing
+    title: " "
+`), &config); err != nil {
+				t.Fatalf("unmarshal config: %v", err)
+			}
 			path := filepath.Join(t.TempDir(), "gig.pdf")
-			if err := generatePDF(&Config{}, &gig, path, "", "test.yaml", 5, ""); err != nil {
+			if err := generatePDF(&config, &gig, path, "", "test.yaml", 5, ""); err != nil {
 				t.Fatalf("generate PDF: %v", err)
 			}
 			data, err := os.ReadFile(path)
@@ -222,14 +233,14 @@ sets:
 			}
 			setlist := streams[2]
 			lastIndex := -1
-			for _, text := range []string{"(First set)", "(Opening)", "(V:Ruth)", "(Middle)", "(V:Stuart / Capo 2)", "(Closing)"} {
+			for _, text := range []string{"(First set)", "(Overture)", "(V:Ruth)", "(Middle)", "(V:Stuart / Capo 2)", "(Closing)"} {
 				index := strings.Index(setlist, text)
 				if index <= lastIndex {
 					t.Errorf("missing or out-of-order text %s", text)
 				}
 				lastIndex = index
 			}
-			for _, unwanted := range []string{"#v2", "(Encore)", " Do ", "ERROR:", "0.00000 -1.00000"} {
+			for _, unwanted := range []string{"#v2", "(Opening)", "(Encore)", " Do ", "ERROR:", "0.00000 -1.00000"} {
 				if strings.Contains(setlist, unwanted) {
 					t.Errorf("setlist contains unwanted content %q", unwanted)
 				}
@@ -237,7 +248,7 @@ sets:
 			if !strings.Contains(setlist, "48.00 Tf") {
 				t.Error("short setlist does not use large song text")
 			}
-			for _, pair := range [][2]string{{"Opening", "V:Ruth"}, {"Middle", "V:Stuart / Capo 2"}} {
+			for _, pair := range [][2]string{{"Overture", "V:Ruth"}, {"Middle", "V:Stuart / Capo 2"}} {
 				titleX, titleY := pdfTextPosition(t, setlist, pair[0])
 				noteX, noteY := pdfTextPosition(t, setlist, pair[1])
 				if noteX <= titleX || math.Abs(noteY-titleY) > 0.02 {
@@ -277,7 +288,7 @@ func TestFloorSetlistWrapsAnnotationsBesideTitle(t *testing.T) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(false, 0)
 	pdf.AddPage()
-	renderSetlist(pdf, set, 10, 15)
+	renderSetlist(pdf, set, nil, 10, 15)
 	var output bytes.Buffer
 	if err := pdf.Output(&output); err != nil {
 		t.Fatalf("output PDF: %v", err)
@@ -317,7 +328,7 @@ func TestFloorSetlistFitsOnePage(t *testing.T) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(false, 0)
 	pdf.AddPage()
-	renderSetlist(pdf, set, 10, 15)
+	renderSetlist(pdf, set, nil, 10, 15)
 	if err := pdf.Error(); err != nil {
 		t.Fatalf("render setlist: %v", err)
 	}
@@ -335,6 +346,80 @@ func TestFloorSetlistFitsOnePage(t *testing.T) {
 	content := strings.Join(pdfStreams(t, output.Bytes()), "\n")
 	if !strings.Contains(content, "Song 49") || strings.Count(content, "Capo 2") != 50 {
 		t.Error("crowded setlist lost songs or annotations")
+	}
+}
+
+func TestFloorSetlistPrefersReadableUnwrappedTitles(t *testing.T) {
+	tests := []struct {
+		name    string
+		title   string
+		notes   string
+		wrap    bool
+		minSize float64
+		maxSize float64
+	}{
+		{name: "short title", title: "Dancing", notes: "V:Ruth", minSize: 48, maxSize: 48},
+		{name: "longer title with annotation", title: "Dancing in the Moonlight", notes: "V:Ruth", minSize: 32, maxSize: 47},
+		{name: "long unbroken title", title: strings.Repeat("W", 17), minSize: 32, maxSize: 47},
+		{name: "wrap rather than tiny text", title: "I Still Haven't Found What I'm Looking For", notes: "Capo 2", wrap: true, minSize: 48, maxSize: 48},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := Set{Name: "Sizing", Songs: []SetSongItem{
+				{Song: "Short song"},
+				{Song: "long", Annotations: []string{tt.notes}},
+			}}
+			pdf := gofpdf.New("P", "mm", "A4", "")
+			pdf.SetAutoPageBreak(false, 0)
+			pdf.AddPage()
+			renderSetlist(pdf, set, map[string]string{"long": tt.title}, 10, 15)
+			var output bytes.Buffer
+			if err := pdf.Output(&output); err != nil {
+				t.Fatalf("output PDF: %v", err)
+			}
+			content := strings.Join(pdfStreams(t, output.Bytes()), "\n")
+			titleX, _ := pdfTextPosition(t, content, "Short song")
+			tokens := regexp.MustCompile(`/F\S+ ([0-9.]+) Tf|([0-9.]+) ([0-9.]+) Td \(([^)]*)\)`).FindAllStringSubmatch(content, -1)
+			fontSize, songSize := 0.0, 0.0
+			songLines := 0
+			for _, token := range tokens {
+				if token[1] != "" {
+					fontSize, _ = strconv.ParseFloat(token[1], 64)
+					continue
+				}
+				x, _ := strconv.ParseFloat(token[2], 64)
+				if math.Abs(x-titleX) > 0.02 || token[4] == set.Name {
+					continue
+				}
+				if songLines == 0 {
+					songSize = fontSize
+				}
+				if fontSize != songSize {
+					t.Errorf("song line %q uses %.2f pt, want common size %.2f", token[4], fontSize, songSize)
+				}
+				songLines++
+			}
+			if songSize < tt.minSize || songSize > tt.maxSize {
+				t.Errorf("song size = %.2f, want %.2f to %.2f", songSize, tt.minSize, tt.maxSize)
+			}
+			if tt.wrap {
+				if songLines <= 2 {
+					t.Error("long title did not wrap at a readable size")
+				}
+			} else {
+				if songLines != 2 {
+					t.Errorf("got %d song lines, want two unwrapped titles", songLines)
+				}
+				pdfTextPosition(t, content, tt.title)
+				if tt.notes != "" {
+					_, titleY := pdfTextPosition(t, content, tt.title)
+					_, noteY := pdfTextPosition(t, content, tt.notes)
+					if math.Abs(titleY-noteY) > 0.02 {
+						t.Error("annotation wrapped instead of staying beside its title")
+					}
+				}
+			}
+		})
 	}
 }
 

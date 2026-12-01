@@ -3,6 +3,7 @@ gigsFolder: gigs
 outputFolder: pdf
 songs:
     - nickname: song1
+      title: A Song for the Stage
       image: song1.png
     - nickname: song2
       images:
@@ -12,4 +13,5 @@ songs:
       images:
         default: song3.png
     - nickname: song4
+      title: Another Song for the Stage
       image: song4.png

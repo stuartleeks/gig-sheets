@@ -31,5 +31,7 @@ sets:
       - song3#default   # Explicitly uses default image
       - group:
           songs:
-            - song4       # Uses single image (backward compatibility)
+            - song: song4       # Uses single image (backward compatibility)
+              annotations:
+                - "V:CB"
             - song2       # Uses default image from images map

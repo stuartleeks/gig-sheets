@@ -34,6 +34,7 @@ type Config struct {
 // Song represents a song configuration
 type Song struct {
 	Nickname string            `yaml:"nickname"`
+	Title    string            `yaml:"title,omitempty"`
 	Image    string            `yaml:"image,omitempty"`  // For backward compatibility - single image
 	Images   map[string]string `yaml:"images,omitempty"` // For multiple named images
 }
@@ -736,7 +737,7 @@ func parseHexColor(value string) (*rgbColor, error) {
 	}, nil
 }
 
-func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
+func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, margin, footerHeight float64) {
 	type textBlock struct {
 		text  string
 		notes string
@@ -755,6 +756,9 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
 				continue
 			}
 			name := strings.SplitN(item.Song, "#", 2)[0]
+			if title := songTitles[name]; strings.TrimSpace(title) != "" {
+				name = title
+			}
 			notes := strings.NewReplacer("\n", " ", "\r", " ").Replace(strings.Join(item.Annotations, " / "))
 			blocks = append(blocks, textBlock{text: name, notes: notes, style: "B", scale: 1})
 		}
@@ -765,14 +769,21 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
 	width := pageWidth - 2*margin
 	availableHeight := pageHeight - footerHeight - 2*margin
 	columnGap := 3.0
+	measureTextWidth := func(text string) float64 {
+		return pdf.GetStringWidth(text) + 2*pdf.GetCellMargin() + 0.1
+	}
 	layoutBlock := func(block textBlock, fontSize float64) (textWidth, lineHeight, noteOffset, height float64) {
 		pdf.SetFont("Arial", block.style, fontSize*block.scale)
 		_, fontHeight := pdf.GetFontSize()
 		lineHeight = fontHeight * 1.15
 		textWidth = width
 		if block.notes != "" {
-			cellMargin := pdf.GetCellMargin()
-			textWidth = math.Min(pdf.GetStringWidth(block.text)+2*cellMargin, width*0.65)
+			titleWidth := measureTextWidth(block.text)
+			pdf.SetFont("Arial", "", fontSize*0.6)
+			noteWidth := measureTextWidth(block.notes)
+			noteWidth = math.Min(noteWidth, (width-columnGap)*0.35)
+			textWidth = math.Min(titleWidth, width-columnGap-noteWidth)
+			pdf.SetFont("Arial", block.style, fontSize*block.scale)
 		}
 		height = float64(max(1, len(pdf.SplitLines([]byte(block.text), textWidth)))) * lineHeight
 		if block.notes != "" {
@@ -786,6 +797,25 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
 		return
 	}
 	fontSize := 48.0
+	for candidate := 48.0; candidate >= 32; candidate-- {
+		fitsWidth := true
+		for _, block := range blocks {
+			pdf.SetFont("Arial", block.style, candidate*block.scale)
+			requiredWidth := measureTextWidth(block.text)
+			if block.notes != "" {
+				pdf.SetFont("Arial", "", candidate*0.6)
+				requiredWidth += columnGap + measureTextWidth(block.notes)
+			}
+			if requiredWidth > width {
+				fitsWidth = false
+				break
+			}
+		}
+		if fitsWidth {
+			fontSize = candidate
+			break
+		}
+	}
 	for {
 		height := 0.0
 		for _, block := range blocks {
@@ -818,6 +848,7 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
 func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, gigFile string, spacing float64, imageOverride string) error {
 	// Create a map for quick song lookup that supports both single and multiple images
 	songMap := make(map[string]map[string]string)
+	songTitles := make(map[string]string)
 	for _, song := range config.Songs {
 		imageMap := make(map[string]string)
 
@@ -834,6 +865,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		}
 
 		songMap[song.Nickname] = imageMap
+		songTitles[song.Nickname] = song.Title
 	}
 
 	// No need for temp files cleanup anymore since we're working in-memory
@@ -1108,7 +1140,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		}
 		pdf.AddPage()
 		addFooter(set.Name)
-		renderSetlist(pdf, set, margin, footerHeight)
+		renderSetlist(pdf, set, songTitles, margin, footerHeight)
 	}
 
 	// Save PDF

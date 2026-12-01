@@ -135,6 +135,7 @@ outputFolder: pdf
 spacing: 7.5  # Optional: spacing between images in mm (default: 5.0)
 songs:
   - nickname: song1
+    title: A Song for the Stage  # Optional: display title used on floor setlists
     image: images/song1.png  # Single image (backward compatibility)
   - nickname: song2
     images:  # Multiple named images
@@ -204,9 +205,9 @@ songs:
 
 #### Floor Setlists
 
-By default, each set also gets a single-page, image-free setlist appended at the end of the gig PDF, suitable for placing on the floor onstage. Each page shows the set name and songs in performance order, including songs within groups. Song names use the configured nicknames without image variant suffixes. Annotations appear horizontally beside their song title, separated by `/`, and wrap within the annotation column when needed.
+By default, each set also gets a single-page, image-free setlist appended at the end of the gig PDF, suitable for placing on the floor onstage. Each page shows the set name and songs in performance order, including songs within groups. Songs use their optional `title` from config.yaml, falling back to the nickname without the image variant suffix when the title is absent or blank. Gig files still reference songs by nickname. Annotations appear horizontally beside their song title, separated by `/`, and wrap within the annotation column when needed.
 
-Song names use large, bold text (up to 48 pt), with smaller annotations. Long text wraps, and text sizes automatically shrink as needed to keep the entire set on one page. Set `generateSetlist: false` on an individual set to omit its setlist; omit the property or set it to `true` to include it. Song sheets are generated regardless of this setting. The `--all-songs` reference PDF does not include a floor setlist.
+All song titles within a setlist use the same bold font size, with smaller annotations. The layout starts at 48 pt and reduces all titles together, down to 32 pt, to keep titles and annotations on one line. If they cannot fit at 32 pt, it starts again at 48 pt and allows wrapping rather than shrinking further just to fit the width. Text sizes then shrink together if needed to fit the entire set vertically on one page; this can go below 32 pt for particularly long sets. Set `generateSetlist: false` on an individual set to omit its setlist; omit the property or set it to `true` to include it. Song sheets are generated regardless of this setting. The `--all-songs` reference PDF does not include a floor setlist.
 
 #### Using Image Variants
 
