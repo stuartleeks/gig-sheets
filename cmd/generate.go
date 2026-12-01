@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -194,8 +195,9 @@ func parseSongGroupNode(groupNode *yaml.Node) (*SongGroup, error) {
 
 // Set represents a set of songs
 type Set struct {
-	Name  string        `yaml:"name"`
-	Songs []SetSongItem `yaml:"songs"`
+	Name            string        `yaml:"name"`
+	Songs           []SetSongItem `yaml:"songs"`
+	GenerateSetlist *bool         `yaml:"generateSetlist,omitempty"`
 }
 
 var (
@@ -444,12 +446,14 @@ func generateAllGigs() error {
 		allSongsFile := filepath.Join(outputDir, allSongsFilename)
 
 		// Create an in-memory gig with all songs from config
+		generateSetlist := false
 		allSongsGig := &Gig{
 			Name: "All Songs",
 			Sets: []Set{
 				{
-					Name:  "All Songs",
-					Songs: make([]SetSongItem, len(config.Songs)),
+					Name:            "All Songs",
+					Songs:           make([]SetSongItem, len(config.Songs)),
+					GenerateSetlist: &generateSetlist,
 				},
 			},
 		}
@@ -730,6 +734,85 @@ func parseHexColor(value string) (*rgbColor, error) {
 		g: int((parsed >> 8) & 0xFF),
 		b: int(parsed & 0xFF),
 	}, nil
+}
+
+func renderSetlist(pdf *gofpdf.Fpdf, set Set, margin, footerHeight float64) {
+	type textBlock struct {
+		text  string
+		notes string
+		style string
+		scale float64
+	}
+	blocks := []textBlock{{text: set.Name, style: "B", scale: 0.6}}
+	var appendSongs func([]SetSongItem)
+	appendSongs = func(items []SetSongItem) {
+		for _, item := range items {
+			if item.Group != nil {
+				appendSongs(item.Group.Songs)
+				continue
+			}
+			if strings.TrimSpace(item.Song) == "" {
+				continue
+			}
+			name := strings.SplitN(item.Song, "#", 2)[0]
+			notes := strings.NewReplacer("\n", " ", "\r", " ").Replace(strings.Join(item.Annotations, " / "))
+			blocks = append(blocks, textBlock{text: name, notes: notes, style: "B", scale: 1})
+		}
+	}
+	appendSongs(set.Songs)
+
+	pageWidth, pageHeight := pdf.GetPageSize()
+	width := pageWidth - 2*margin
+	availableHeight := pageHeight - footerHeight - 2*margin
+	columnGap := 3.0
+	layoutBlock := func(block textBlock, fontSize float64) (textWidth, lineHeight, noteOffset, height float64) {
+		pdf.SetFont("Arial", block.style, fontSize*block.scale)
+		_, fontHeight := pdf.GetFontSize()
+		lineHeight = fontHeight * 1.15
+		textWidth = width
+		if block.notes != "" {
+			cellMargin := pdf.GetCellMargin()
+			textWidth = math.Min(pdf.GetStringWidth(block.text)+2*cellMargin, width*0.65)
+		}
+		height = float64(max(1, len(pdf.SplitLines([]byte(block.text), textWidth)))) * lineHeight
+		if block.notes != "" {
+			pdf.SetFont("Arial", "", fontSize*0.6)
+			_, noteFontHeight := pdf.GetFontSize()
+			// Align the first annotation line with the song title's baseline.
+			noteOffset = 0.3 * (fontHeight - noteFontHeight)
+			noteLines := max(1, len(pdf.SplitLines([]byte(block.notes), width-textWidth-columnGap)))
+			height = max(height, float64(noteLines)*lineHeight+noteOffset)
+		}
+		return
+	}
+	fontSize := 48.0
+	for {
+		height := 0.0
+		for _, block := range blocks {
+			_, _, _, blockHeight := layoutBlock(block, fontSize)
+			height += blockHeight + fontSize*0.07
+		}
+		if height <= availableHeight {
+			break
+		}
+		fontSize *= 0.9
+	}
+
+	pdf.SetTextColor(0, 0, 0)
+	y := margin
+	for _, block := range blocks {
+		textWidth, lineHeight, noteOffset, height := layoutBlock(block, fontSize)
+		pdf.SetFont("Arial", block.style, fontSize*block.scale)
+		pdf.SetXY(margin, y)
+		pdf.MultiCell(textWidth, lineHeight, block.text, "", "L", false)
+		if block.notes != "" {
+			pdf.SetFont("Arial", "", fontSize*0.6)
+			pdf.SetXY(margin+textWidth+columnGap, y+noteOffset)
+			pdf.MultiCell(width-textWidth-columnGap, lineHeight, block.notes, "", "L", false)
+		}
+		y += height + fontSize*0.07
+	}
+	pdf.SetY(y)
 }
 
 func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, gigFile string, spacing float64, imageOverride string) error {
@@ -1017,6 +1100,15 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 				lastRenderedWasGroup = isGroup
 			}
 		}
+	}
+
+	for _, set := range gig.Sets {
+		if set.GenerateSetlist != nil && !*set.GenerateSetlist {
+			continue
+		}
+		pdf.AddPage()
+		addFooter(set.Name)
+		renderSetlist(pdf, set, margin, footerHeight)
 	}
 
 	// Save PDF

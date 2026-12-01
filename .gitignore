@@ -3,6 +3,8 @@
 
 # Build artifacts
 gigsheets
+gigsheets-darwin-amd64
+gigsheets-linux-amd64
 /gigsheets
 *.exe
 *.dll

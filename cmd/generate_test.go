@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jung-kurt/gofpdf"
 	"gopkg.in/yaml.v3"
 )
 
@@ -122,23 +126,7 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read generated PDF: %v", err)
 		}
-		var content strings.Builder
-		streams := regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(data, -1)
-		for _, stream := range streams {
-			reader, err := zlib.NewReader(bytes.NewReader(stream[1]))
-			if err != nil {
-				continue
-			}
-			decoded, err := io.ReadAll(reader)
-			if err != nil {
-				t.Fatalf("decode PDF stream: %v", err)
-			}
-			if err := reader.Close(); err != nil {
-				t.Fatalf("close PDF stream: %v", err)
-			}
-			content.Write(decoded)
-		}
-		return content.String()
+		return strings.Join(pdfStreams(t, data), "\n")
 	}
 	plain, annotated := render(false), render(true)
 	imagePlacement := regexp.MustCompile(`q ([0-9.]+) 0 0 [0-9.]+ ([0-9.]+) [0-9.]+ cm /I[^ ]+ Do Q`)
@@ -162,5 +150,204 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 	}
 	if !strings.Contains(annotated, "22.68 ") {
 		t.Error("PDF missing group band in original left margin")
+	}
+}
+
+func pdfStreams(t *testing.T, data []byte) []string {
+	t.Helper()
+	var content []string
+	streams := regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(data, -1)
+	for _, stream := range streams {
+		reader, err := zlib.NewReader(bytes.NewReader(stream[1]))
+		if err != nil {
+			continue
+		}
+		decoded, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatalf("decode PDF stream: %v", err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatalf("close PDF stream: %v", err)
+		}
+		content = append(content, string(decoded))
+	}
+	return content
+}
+
+func TestGeneratePDFFloorSetlists(t *testing.T) {
+	for _, setting := range []string{"", "generateSetlist: true", "generateSetlist: false"} {
+		t.Run(setting, func(t *testing.T) {
+			gigYAML := fmt.Sprintf(`
+name: Floor test
+sets:
+  - name: First set
+    %s
+    songs:
+      - song: Opening#v2
+        annotations: ["V:Ruth"]
+      - group:
+          songs:
+            - song: Middle
+              annotations: ["V:Stuart", "Capo 2"]
+      - group: ["Closing"]
+  - name: Second set
+    generateSetlist: false
+    songs: ["Encore"]
+`, setting)
+			var gig Gig
+			if err := yaml.Unmarshal([]byte(gigYAML), &gig); err != nil {
+				t.Fatalf("unmarshal gig: %v", err)
+			}
+			path := filepath.Join(t.TempDir(), "gig.pdf")
+			if err := generatePDF(&Config{}, &gig, path, "", "test.yaml", 5, ""); err != nil {
+				t.Fatalf("generate PDF: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read PDF: %v", err)
+			}
+			wantPages := 3
+			if setting == "generateSetlist: false" {
+				wantPages = 2
+			}
+			if got := len(regexp.MustCompile(`/Type /Page\b`).FindAll(data, -1)); got != wantPages {
+				t.Fatalf("page count = %d, want %d", got, wantPages)
+			}
+			streams := pdfStreams(t, data)
+			if len(streams) != wantPages {
+				t.Fatalf("page stream count = %d, want %d", len(streams), wantPages)
+			}
+			if wantPages == 2 {
+				return
+			}
+			setlist := streams[2]
+			lastIndex := -1
+			for _, text := range []string{"(First set)", "(Opening)", "(V:Ruth)", "(Middle)", "(V:Stuart / Capo 2)", "(Closing)"} {
+				index := strings.Index(setlist, text)
+				if index <= lastIndex {
+					t.Errorf("missing or out-of-order text %s", text)
+				}
+				lastIndex = index
+			}
+			for _, unwanted := range []string{"#v2", "(Encore)", " Do ", "ERROR:", "0.00000 -1.00000"} {
+				if strings.Contains(setlist, unwanted) {
+					t.Errorf("setlist contains unwanted content %q", unwanted)
+				}
+			}
+			if !strings.Contains(setlist, "48.00 Tf") {
+				t.Error("short setlist does not use large song text")
+			}
+			for _, pair := range [][2]string{{"Opening", "V:Ruth"}, {"Middle", "V:Stuart / Capo 2"}} {
+				titleX, titleY := pdfTextPosition(t, setlist, pair[0])
+				noteX, noteY := pdfTextPosition(t, setlist, pair[1])
+				if noteX <= titleX || math.Abs(noteY-titleY) > 0.02 {
+					t.Errorf("annotation %q at (%.2f, %.2f) is not beside title at (%.2f, %.2f)", pair[1], noteX, noteY, titleX, titleY)
+				}
+			}
+		})
+	}
+}
+
+func pdfTextPosition(t *testing.T, content, text string) (float64, float64) {
+	t.Helper()
+	pattern := `([0-9.]+) ([0-9.]+) Td \(` + regexp.QuoteMeta(text) + `\)`
+	match := regexp.MustCompile(pattern).FindStringSubmatch(content)
+	if len(match) != 3 {
+		t.Fatalf("PDF missing positioned text %q", text)
+	}
+	x, err := strconv.ParseFloat(match[1], 64)
+	if err != nil {
+		t.Fatalf("parse text X: %v", err)
+	}
+	y, err := strconv.ParseFloat(match[2], 64)
+	if err != nil {
+		t.Fatalf("parse text Y: %v", err)
+	}
+	return x, y
+}
+
+func TestFloorSetlistWrapsAnnotationsBesideTitle(t *testing.T) {
+	set := Set{
+		Name: "Wrapped annotations",
+		Songs: []SetSongItem{
+			{Song: "Opening", Annotations: []string{"FirstNote " + strings.Repeat("Long annotation ", 10) + "\nLastNote"}},
+			{Song: "Closing"},
+		},
+	}
+	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf.SetAutoPageBreak(false, 0)
+	pdf.AddPage()
+	renderSetlist(pdf, set, 10, 15)
+	var output bytes.Buffer
+	if err := pdf.Output(&output); err != nil {
+		t.Fatalf("output PDF: %v", err)
+	}
+	content := strings.Join(pdfStreams(t, output.Bytes()), "\n")
+	titleX, titleY := pdfTextPosition(t, content, "Opening")
+	_, closingY := pdfTextPosition(t, content, "Closing")
+	lines := regexp.MustCompile(`([0-9.]+) ([0-9.]+) Td \(([^)]*)\)`).FindAllStringSubmatch(content, -1)
+	noteLines := 0
+	for _, line := range lines {
+		x, _ := strconv.ParseFloat(line[1], 64)
+		y, _ := strconv.ParseFloat(line[2], 64)
+		if x <= titleX {
+			continue
+		}
+		noteLines++
+		if y > titleY+0.02 || y <= closingY {
+			t.Errorf("wrapped annotation at Y %.2f is outside its song row (%.2f to %.2f)", y, titleY, closingY)
+		}
+		if noteLines == 1 && (math.Abs(y-titleY) > 0.02 || !strings.HasPrefix(line[3], "FirstNote")) {
+			t.Error("first wrapped annotation line is not aligned with its title")
+		}
+	}
+	if noteLines < 2 || !strings.Contains(content, "LastNote") {
+		t.Error("long annotation did not wrap completely beside its title")
+	}
+}
+
+func TestFloorSetlistFitsOnePage(t *testing.T) {
+	set := Set{Name: "Long set"}
+	for i := 0; i < 50; i++ {
+		set.Songs = append(set.Songs, SetSongItem{
+			Song:        fmt.Sprintf("Song %d with a very long title that needs to wrap across the page", i),
+			Annotations: []string{strings.Repeat("Long annotation ", 8), "Capo 2"},
+		})
+	}
+	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf.SetAutoPageBreak(false, 0)
+	pdf.AddPage()
+	renderSetlist(pdf, set, 10, 15)
+	if err := pdf.Error(); err != nil {
+		t.Fatalf("render setlist: %v", err)
+	}
+	if pdf.PageNo() != 1 {
+		t.Fatalf("setlist spans %d pages", pdf.PageNo())
+	}
+	_, height := pdf.GetPageSize()
+	if pdf.GetY() > height-15-10 {
+		t.Errorf("setlist bottom = %.2f, exceeds usable page height %.2f", pdf.GetY(), height-15-10)
+	}
+	var output bytes.Buffer
+	if err := pdf.Output(&output); err != nil {
+		t.Fatalf("output PDF: %v", err)
+	}
+	content := strings.Join(pdfStreams(t, output.Bytes()), "\n")
+	if !strings.Contains(content, "Song 49") || strings.Count(content, "Capo 2") != 50 {
+		t.Error("crowded setlist lost songs or annotations")
+	}
+}
+
+func TestGenerateJSONSchemaIncludesSetlistOption(t *testing.T) {
+	schema, err := generateJSONSchema(&Config{})
+	if err != nil {
+		t.Fatalf("generate schema: %v", err)
+	}
+	sets := schema.Properties["sets"].(map[string]interface{})
+	set := sets["items"].(map[string]interface{})
+	properties := set["properties"].(map[string]interface{})
+	option, ok := properties["generateSetlist"].(map[string]interface{})
+	if !ok || option["type"] != "boolean" || option["default"] != true {
+		t.Fatalf("setlist schema option = %v, want boolean with default true", option)
 	}
 }

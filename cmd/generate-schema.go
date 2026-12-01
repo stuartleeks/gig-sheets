@@ -270,6 +270,11 @@ func generateJSONSchema(config *Config) (*JSONSchema, error) {
 							"type":        "string",
 							"description": "Name of the set",
 						},
+						"generateSetlist": map[string]interface{}{
+							"type":        "boolean",
+							"description": "Append a single-page floor setlist with song names and annotations for this set",
+							"default":     true,
+						},
 						"songs": map[string]interface{}{
 							"type":        "array",
 							"description": "List of set items containing songs and optional groups",

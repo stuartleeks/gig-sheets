@@ -8,7 +8,7 @@ Gigsheets reads two YAML files:
 - **Config file**: Maps song nicknames to image file paths
 - **Gig file**: Defines sets of songs for a performance
 
-It then generates a PDF containing all the song sheets, organized by sets.
+It then generates a PDF containing all the song sheets, organized by sets, followed by printable floor setlists.
 
 ## Installation
 
@@ -175,6 +175,7 @@ sets:
                 - "V:Ruth"
           marginColour: "#4A90E2"  # Optional left-margin colour band for this group
   - name: set2
+    generateSetlist: false  # Optional: omit the floor setlist for this set
     songs:
       - song5
       - song6
@@ -200,6 +201,12 @@ songs:
           annotations: ["V:Stuart", "Capo 2"]
         - song3
 ```
+
+#### Floor Setlists
+
+By default, each set also gets a single-page, image-free setlist appended at the end of the gig PDF, suitable for placing on the floor onstage. Each page shows the set name and songs in performance order, including songs within groups. Song names use the configured nicknames without image variant suffixes. Annotations appear horizontally beside their song title, separated by `/`, and wrap within the annotation column when needed.
+
+Song names use large, bold text (up to 48 pt), with smaller annotations. Long text wraps, and text sizes automatically shrink as needed to keep the entire set on one page. Set `generateSetlist: false` on an individual set to omit its setlist; omit the property or set it to `true` to include it. Song sheets are generated regardless of this setting. The `--all-songs` reference PDF does not include a floor setlist.
 
 #### Using Image Variants
 
