@@ -167,6 +167,36 @@ func generateJSONSchema(config *Config) (*JSONSchema, error) {
 		}
 	}
 
+	annotationSchema := map[string]interface{}{
+		"type":        "array",
+		"description": "Optional notes displayed in the left margin beside the song",
+		"items":       map[string]interface{}{"type": "string"},
+	}
+	songReferenceSchema := map[string]interface{}{
+		"oneOf": []interface{}{
+			map[string]interface{}{
+				"type":        "string",
+				"description": "Song nickname, optionally with image variant (e.g., 'song1' or 'song1#v2')",
+				"enum":        songCompletions,
+				"examples":    songCompletions[:min(10, len(songCompletions))],
+			},
+			map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"song": map[string]interface{}{
+						"type":        "string",
+						"description": "Single song nickname, optionally with image variant",
+						"enum":        songCompletions,
+						"examples":    songCompletions[:min(10, len(songCompletions))],
+					},
+					"annotations": annotationSchema,
+				},
+				"required":             []string{"song"},
+				"additionalProperties": false,
+			},
+		},
+	}
+
 	// Create the schema
 	songItemSchema := map[string]interface{}{
 		"description": "Song item as a string, a single-song object, or a grouped-song object",
@@ -186,6 +216,7 @@ func generateJSONSchema(config *Config) (*JSONSchema, error) {
 						"enum":        songCompletions,
 						"examples":    songCompletions[:min(10, len(songCompletions))],
 					},
+					"annotations": annotationSchema,
 				},
 				"required":             []string{"song"},
 				"additionalProperties": false,
@@ -200,12 +231,8 @@ func generateJSONSchema(config *Config) (*JSONSchema, error) {
 							"songs": map[string]interface{}{
 								"type":        "array",
 								"description": "List of songs in this group",
-								"items": map[string]interface{}{
-									"type":     "string",
-									"enum":     songCompletions,
-									"examples": songCompletions[:min(10, len(songCompletions))],
-								},
-								"minItems": 1,
+								"items":       songReferenceSchema,
+								"minItems":    1,
 							},
 							"marginColour": map[string]interface{}{
 								"type":        "string",

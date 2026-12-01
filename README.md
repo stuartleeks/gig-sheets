@@ -164,10 +164,15 @@ sets:
     songs:
       - song1
       - song2#v2  # Use specific image variant
+      - song: song3
+        annotations:
+          - "V:Ruth"
       - group:
           songs:
             - song3
-            - song4#v2
+            - song: song4#v2
+              annotations:
+                - "V:Ruth"
           marginColour: "#4A90E2"  # Optional left-margin colour band for this group
   - name: set2
     songs:
@@ -177,10 +182,24 @@ sets:
 
 `songs` entries can be either:
 - A string song reference (e.g., `song1` or `song2#v2`)
-- An object with `song: <reference>`
+- An object with `song: <reference>` and optional `annotations: [<note>, ...]`
 - An object with `group.songs: [<reference>, ...]` and optional `group.marginColour: "#RRGGBB"`
 
 Groups are rendered with horizontal separator lines at group boundaries to provide clear visual separation while staying space-efficient. If `marginColour` is provided, a small coloured band is drawn in the left margin alongside each song in that group.
+
+Annotations are printed sideways in the left margin beside the song; multiple annotations appear on the same line, separated by `/`. Use a song object when a song needs one or more annotations; grouped songs support the same string-or-object format:
+
+```yaml
+songs:
+  - song: song1
+    annotations:
+      - "V:Ruth"
+  - group:
+      songs:
+        - song: song2
+          annotations: ["V:Stuart", "Capo 2"]
+        - song3
+```
 
 #### Using Image Variants
 

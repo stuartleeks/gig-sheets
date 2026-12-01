@@ -4,10 +4,15 @@ sets:
     songs:
       - song1           # Uses single image (backward compatibility)
       - song: song2     # Object form for a single song
+        annotations:
+          - "V:Ruth"
       - group:
           songs:
             - song2#v2    # Uses specific v2 image from images map
-            - song3       # Grouped for visual separation
+            - song: song3 # Grouped for visual separation
+              annotations:
+                - "V:Stuart"
+                - "Capo 2"
           marginColour: "#2ECC71"
   - name: set2
     songs:

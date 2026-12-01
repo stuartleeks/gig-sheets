@@ -46,20 +46,22 @@ type Gig struct {
 // SetSongItem represents a single item in a set's songs list.
 // It can be either a single song or a group of songs.
 type SongGroup struct {
-	Songs        []string `yaml:"songs"`
-	MarginColour string   `yaml:"marginColour,omitempty"`
+	Songs        []SetSongItem `yaml:"songs"`
+	MarginColour string        `yaml:"marginColour,omitempty"`
 }
 
 type SetSongItem struct {
-	Song  string     `yaml:"song,omitempty"`
-	Group *SongGroup `yaml:"group,omitempty"`
+	Song        string     `yaml:"song,omitempty"`
+	Annotations []string   `yaml:"annotations,omitempty"`
+	Group       *SongGroup `yaml:"group,omitempty"`
 }
 
 // UnmarshalYAML supports the following forms for set song items:
 //   - "song-name"
 //   - song: "song-name"
+//     annotations: ["V:Ruth"] (optional)
 //   - group:
-//     songs: ["song-a", "song-b#variant"]
+//     songs: ["song-a", {song: "song-b#variant", annotations: ["V:Ruth"]}]
 //     marginColour: "#FF0000" (optional)
 //   - group: ["song-a", "song-b#variant"] (legacy)
 func (s *SetSongItem) UnmarshalYAML(value *yaml.Node) error {
@@ -79,6 +81,7 @@ func (s *SetSongItem) UnmarshalYAML(value *yaml.Node) error {
 	case yaml.MappingNode:
 		var songNode *yaml.Node
 		var groupNode *yaml.Node
+		var annotationsNode *yaml.Node
 
 		for i := 0; i < len(value.Content)-1; i += 2 {
 			keyNode := value.Content[i]
@@ -92,6 +95,8 @@ func (s *SetSongItem) UnmarshalYAML(value *yaml.Node) error {
 				songNode = valNode
 			case "group":
 				groupNode = valNode
+			case "annotations":
+				annotationsNode = valNode
 			}
 		}
 
@@ -108,17 +113,26 @@ func (s *SetSongItem) UnmarshalYAML(value *yaml.Node) error {
 		switch {
 		case hasSong && hasGroup:
 			return fmt.Errorf("song item cannot define both 'song' and 'group'")
+		case hasGroup && annotationsNode != nil:
+			return fmt.Errorf("song item cannot define 'annotations' alongside 'group'")
 		case !hasSong && !hasGroup:
 			return fmt.Errorf("song mapping item must define either 'song' or 'group'")
 		case hasSong:
 			s.Song = songValue
 			s.Group = nil
+			s.Annotations = nil
+			if annotationsNode != nil {
+				if err := annotationsNode.Decode(&s.Annotations); err != nil {
+					return fmt.Errorf("failed to decode 'annotations' value: %w", err)
+				}
+			}
 		default:
 			group, err := parseSongGroupNode(groupNode)
 			if err != nil {
 				return err
 			}
 			s.Song = ""
+			s.Annotations = nil
 			s.Group = group
 		}
 		return nil
@@ -154,7 +168,7 @@ func parseSongGroupNode(groupNode *yaml.Node) (*SongGroup, error) {
 	switch groupNode.Kind {
 	case yaml.SequenceNode:
 		// Legacy format: group: ["song-a", "song-b"]
-		var songs []string
+		var songs []SetSongItem
 		if err := groupNode.Decode(&songs); err != nil {
 			return nil, fmt.Errorf("failed to decode group songs: %w", err)
 		}
@@ -781,7 +795,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		currentY += requiredHeight
 	}
 
-	renderSong := func(songName string, setName string, marginBandColor *rgbColor) bool {
+	renderSong := func(songName string, annotations []string, setName string, marginBandColor *rgbColor) bool {
 		// Parse song name and image name
 		parts := strings.SplitN(songName, "#", 2)
 		actualSongName := parts[0]
@@ -906,11 +920,25 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		} else if debugMode {
 			log.Printf("[DEBUG] Image '%s' - no scaling needed: %dx%d (%.2fmm x %.2fmm), available width: %.2fmm",
 				songName, imageWidthPx, imageHeightPx, imageWidth, imageHeight, availableWidth)
-		} // Calculate available space on current page
+		}
+
+		annotationHeight := 0.0
+		annotationFontSize := 8.0
+		annotationText := strings.ReplaceAll(strings.ReplaceAll(strings.Join(annotations, " / "), "\n", " "), "\r", " ")
+		if len(annotations) > 0 {
+			pdf.SetFont("Arial", "", annotationFontSize)
+			annotationHeight = pdf.GetStringWidth(annotationText)
+			maxHeight := pageHeight - footerHeight - 2*margin - spacing
+			if annotationHeight > maxHeight && maxHeight > 0 {
+				annotationFontSize *= maxHeight / annotationHeight
+				annotationHeight = maxHeight
+			}
+		}
+		itemHeight := max(imageHeight, annotationHeight)
 		remainingHeight := pageHeight - footerHeight - margin - currentY
 
-		// Check if we have enough space for the image
-		if remainingHeight < imageHeight+spacing {
+		// Keep the annotation and image together when starting a new page.
+		if remainingHeight < itemHeight+spacing {
 			pdf.AddPage()
 			addFooter(setName)
 			currentY = margin
@@ -924,7 +952,15 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		}
 
 		pdf.ImageOptions(finalImagePath, margin, currentY, imageWidth, imageHeight, false, gofpdf.ImageOptions{}, 0, "")
-		currentY += imageHeight + spacing
+		if len(annotations) > 0 {
+			pdf.SetFont("Arial", "", annotationFontSize)
+			annotationX := margin - marginBandRightGap - marginBandWidth - 3
+			pdf.TransformBegin()
+			pdf.TransformRotate(-90, annotationX, currentY)
+			pdf.Text(annotationX, currentY, annotationText)
+			pdf.TransformEnd()
+		}
+		currentY += itemHeight + spacing
 		return true
 	}
 
@@ -941,7 +977,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		lastRenderedWasGroup := false
 
 		for _, item := range set.Songs {
-			itemSongs := make([]string, 0, 1)
+			itemSongs := make([]SetSongItem, 0, 1)
 			isGroup := false
 			var groupMarginColor *rgbColor
 
@@ -958,7 +994,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 					}
 				}
 			} else if strings.TrimSpace(item.Song) != "" {
-				itemSongs = append(itemSongs, item.Song)
+				itemSongs = append(itemSongs, item)
 			}
 
 			if len(itemSongs) == 0 {
@@ -970,8 +1006,8 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 			}
 
 			itemRendered := false
-			for _, songName := range itemSongs {
-				if renderSong(songName, set.Name, groupMarginColor) {
+			for _, songItem := range itemSongs {
+				if renderSong(songItem.Song, songItem.Annotations, set.Name, groupMarginColor) {
 					itemRendered = true
 				}
 			}
