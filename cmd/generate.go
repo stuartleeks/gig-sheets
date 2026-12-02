@@ -420,6 +420,9 @@ func generateAllGigs() error {
 
 	fmt.Printf("Found %d gig file(s) in %s\n", len(gigFiles), gigsDir)
 
+	// Created per run so watch mode picks up changed images
+	cache := newImageCache()
+
 	// Process each gig file
 	for _, gigFile := range gigFiles {
 		// Load gig
@@ -435,7 +438,7 @@ func generateAllGigs() error {
 		outputFile := filepath.Join(outputDir, gigName+".pdf")
 
 		// Generate PDF
-		err = generatePDF(config, gig, outputFile, imagesDir, gigFile, spacing, imageOverride)
+		err = generatePDF(config, gig, outputFile, imagesDir, gigFile, spacing, imageOverride, cache)
 		if err != nil {
 			log.Printf("Error generating PDF for %s: %v", gigFile, err)
 			continue
@@ -471,7 +474,7 @@ func generateAllGigs() error {
 			allSongsGig.Sets[0].Songs[i] = SetSongItem{Song: song.Nickname}
 		}
 
-		err = generatePDF(config, allSongsGig, allSongsFile, imagesDir, "config", spacing, imageOverride)
+		err = generatePDF(config, allSongsGig, allSongsFile, imagesDir, "config", spacing, imageOverride, cache)
 		if err != nil {
 			log.Printf("Error generating _all.pdf: %v", err)
 		} else {
@@ -888,7 +891,11 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songsByNickname map[string]Song, s
 	pdf.SetY(y)
 }
 
-func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, gigFile string, spacing float64, imageOverride string) error {
+func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, gigFile string, spacing float64, imageOverride string, cache *imageCache) error {
+	if cache == nil {
+		cache = newImageCache()
+	}
+
 	// Create a map for quick song lookup that supports both single and multiple images
 	songMap := make(map[string]map[string]string)
 	songsByNickname := make(map[string]Song)
@@ -1002,53 +1009,21 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 			return true
 		}
 
-		// Crop the image to remove white/transparent space from top, left, and bottom
-		croppedImg, err := cropImage(imagePath, songName)
-		if err != nil {
-			log.Printf("%s: Warning: Could not crop image %s: %v", gigFile, imagePath, err)
-			croppedImg = nil // Will use original file path below
-		}
+		// Crop the image to remove white/transparent space (shared across PDFs via the cache)
+		processed := cache.get(imagePath, songName)
 
 		var imageInfo *gofpdf.ImageInfoType
 		var finalImagePath string
 
-		if croppedImg != nil {
-			// Convert cropped image to bytes buffer for gofpdf
-			var buf bytes.Buffer
-			ext := strings.ToLower(filepath.Ext(imagePath))
-			switch ext {
-			case ".png":
-				err = png.Encode(&buf, croppedImg)
-			case ".jpg", ".jpeg":
-				err = jpeg.Encode(&buf, croppedImg, &jpeg.Options{Quality: 90})
-			default:
-				err = png.Encode(&buf, croppedImg) // Default to PNG
-			}
-
-			if err != nil {
-				log.Printf("%s: Warning: Could not encode cropped image %s: %v", gigFile, imagePath, err)
-				// Fall back to original file
-				imageInfo = pdf.RegisterImage(imagePath, "")
-				finalImagePath = imagePath
-			} else {
-				// Register the cropped image from bytes buffer
-				croppedImageName := fmt.Sprintf("cropped_%s", songName)
-				imageType := ""
-				switch ext {
-				case ".png":
-					imageType = "PNG"
-				case ".jpg", ".jpeg":
-					imageType = "JPG"
-				default:
-					imageType = "PNG"
-				}
-				imageInfo = pdf.RegisterImageReader(croppedImageName, imageType, &buf)
-				finalImagePath = croppedImageName
-			}
-		} else {
-			// Use original file
+		if processed.err != nil {
+			log.Printf("%s: Warning: %s: %v", gigFile, imagePath, processed.err)
+			// Fall back to original file
 			imageInfo = pdf.RegisterImage(imagePath, "")
 			finalImagePath = imagePath
+		} else {
+			croppedImageName := "cropped_" + imagePath
+			imageInfo = pdf.RegisterImageReader(croppedImageName, processed.imageType, bytes.NewReader(processed.data))
+			finalImagePath = croppedImageName
 		}
 		if imageInfo == nil {
 			log.Printf("%s: Warning: Could not process image: %s", gigFile, imagePath)

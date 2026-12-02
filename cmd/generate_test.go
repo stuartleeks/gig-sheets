@@ -119,7 +119,7 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 	config := &Config{Songs: []Song{{Nickname: "song1", Image: "sheet.png", SetlistNotes: []string{"Use OD pedal"}}}}
 	render := func(annotated bool) string {
 		outputPath := filepath.Join(dir, "sheet.pdf")
-		if err := generatePDF(config, newGig(annotated), outputPath, dir, "test.yaml", 5, ""); err != nil {
+		if err := generatePDF(config, newGig(annotated), outputPath, dir, "test.yaml", 5, "", nil); err != nil {
 			t.Fatalf("generate PDF: %v", err)
 		}
 		data, err := os.ReadFile(outputPath)
@@ -226,7 +226,7 @@ songs:
 				t.Fatalf("unmarshal config: %v", err)
 			}
 			path := filepath.Join(t.TempDir(), "gig.pdf")
-			if err := generatePDF(&config, &gig, path, "", "test.yaml", 5, ""); err != nil {
+			if err := generatePDF(&config, &gig, path, "", "test.yaml", 5, "", nil); err != nil {
 				t.Fatalf("generate PDF: %v", err)
 			}
 			data, err := os.ReadFile(path)
@@ -497,7 +497,7 @@ func TestGeneratePDFSetlistSettings(t *testing.T) {
 				{Song: "Short song", Annotations: []string{"OD"}},
 			}}}}
 			path := filepath.Join(dir, "settings.pdf")
-			if err := generatePDF(config, gig, path, dir, "test.yaml", 5, ""); err != nil {
+			if err := generatePDF(config, gig, path, dir, "test.yaml", 5, "", nil); err != nil {
 				t.Fatalf("generate PDF: %v", err)
 			}
 			data, err := os.ReadFile(path)
@@ -576,5 +576,47 @@ func TestGenerateJSONSchemaIncludesSetlistOption(t *testing.T) {
 	option, ok := properties["generateSetlist"].(map[string]interface{})
 	if !ok || option["type"] != "boolean" || option["default"] != true {
 		t.Fatalf("setlist schema option = %v, want boolean with default true", option)
+	}
+}
+
+func TestImageCacheProcessesEachImageOnce(t *testing.T) {
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "song.png")
+	img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	for x := 0; x < 20; x++ {
+		for y := 0; y < 20; y++ {
+			img.Set(x, y, color.White)
+		}
+	}
+	img.Set(5, 5, color.Black)
+	img.Set(9, 12, color.Black)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imagePath, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := newImageCache()
+	first := cache.get(imagePath, "song")
+	if first.err != nil {
+		t.Fatalf("unexpected error: %v", first.err)
+	}
+	cropped, err := png.Decode(bytes.NewReader(first.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cropped.Bounds().Size(); got != (image.Point{X: 5, Y: 8}) {
+		t.Fatalf("cropped size = %v, want 5x8", got)
+	}
+
+	// A second lookup must be served from the cache rather than re-reading the file.
+	if err := os.Remove(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.get(imagePath, "song")
+	if second.err != nil || !bytes.Equal(first.data, second.data) {
+		t.Fatalf("expected cached result, got err=%v", second.err)
 	}
 }
