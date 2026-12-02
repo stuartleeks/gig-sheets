@@ -24,19 +24,26 @@ import (
 
 // Config represents the structure of config.yaml
 type Config struct {
-	ImageFolder  string   `yaml:"imageFolder"`
-	GigsFolder   string   `yaml:"gigsFolder"`
-	OutputFolder string   `yaml:"outputFolder"`
-	Spacing      *float64 `yaml:"spacing,omitempty"` // Optional spacing between images
-	Songs        []Song   `yaml:"songs"`
+	ImageFolder  string        `yaml:"imageFolder"`
+	GigsFolder   string        `yaml:"gigsFolder"`
+	OutputFolder string        `yaml:"outputFolder"`
+	Spacing      *float64      `yaml:"spacing,omitempty"` // Optional spacing between images
+	Setlist      SetlistConfig `yaml:"setlist,omitempty"`
+	Songs        []Song        `yaml:"songs"`
+}
+
+type SetlistConfig struct {
+	HighlightPadding *float64 `yaml:"highlightPadding,omitempty"`
+	MinFontSize      *float64 `yaml:"minFontSize,omitempty"`
 }
 
 // Song represents a song configuration
 type Song struct {
-	Nickname string            `yaml:"nickname"`
-	Title    string            `yaml:"title,omitempty"`
-	Image    string            `yaml:"image,omitempty"`  // For backward compatibility - single image
-	Images   map[string]string `yaml:"images,omitempty"` // For multiple named images
+	Nickname     string            `yaml:"nickname"`
+	Title        string            `yaml:"title,omitempty"`
+	SetlistNotes []string          `yaml:"setlistNotes,omitempty"`
+	Image        string            `yaml:"image,omitempty"`  // For backward compatibility - single image
+	Images       map[string]string `yaml:"images,omitempty"` // For multiple named images
 }
 
 // Gig represents the structure of gig.yaml
@@ -487,6 +494,17 @@ func loadConfig(filename string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config YAML: %w", err)
 	}
 
+	if padding := config.Setlist.HighlightPadding; padding != nil {
+		if math.IsNaN(*padding) || math.IsInf(*padding, 0) || *padding < 0 {
+			return nil, fmt.Errorf("setlist.highlightPadding must be a finite number greater than or equal to 0")
+		}
+	}
+	if size := config.Setlist.MinFontSize; size != nil {
+		if math.IsNaN(*size) || *size <= 0 || *size > 48 {
+			return nil, fmt.Errorf("setlist.minFontSize must be greater than 0 and at most 48")
+		}
+	}
+
 	return &config, nil
 }
 
@@ -737,7 +755,14 @@ func parseHexColor(value string) (*rgbColor, error) {
 	}, nil
 }
 
-func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, margin, footerHeight float64) {
+func renderSetlist(pdf *gofpdf.Fpdf, set Set, songsByNickname map[string]Song, settings SetlistConfig, margin, footerHeight float64) {
+	highlightPadding, minFontSize := 0.5, 32.0
+	if settings.HighlightPadding != nil {
+		highlightPadding = *settings.HighlightPadding
+	}
+	if settings.MinFontSize != nil {
+		minFontSize = *settings.MinFontSize
+	}
 	type textBlock struct {
 		text  string
 		notes string
@@ -756,10 +781,13 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, marg
 				continue
 			}
 			name := strings.SplitN(item.Song, "#", 2)[0]
-			if title := songTitles[name]; strings.TrimSpace(title) != "" {
-				name = title
+			song := songsByNickname[name]
+			if strings.TrimSpace(song.Title) != "" {
+				name = song.Title
 			}
-			notes := strings.NewReplacer("\n", " ", "\r", " ").Replace(strings.Join(item.Annotations, " / "))
+			annotations := append([]string(nil), song.SetlistNotes...)
+			annotations = append(annotations, item.Annotations...)
+			notes := strings.NewReplacer("\n", " ", "\r", " ").Replace(strings.Join(annotations, " / "))
 			blocks = append(blocks, textBlock{text: name, notes: notes, style: "B", scale: 1})
 		}
 	}
@@ -797,7 +825,7 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, marg
 		return
 	}
 	fontSize := 48.0
-	for candidate := 48.0; candidate >= 32; candidate-- {
+	for candidate := 48.0; ; candidate = math.Max(minFontSize, candidate-1) {
 		fitsWidth := true
 		for _, block := range blocks {
 			pdf.SetFont("Arial", block.style, candidate*block.scale)
@@ -813,6 +841,9 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, marg
 		}
 		if fitsWidth {
 			fontSize = candidate
+			break
+		}
+		if candidate == minFontSize {
 			break
 		}
 	}
@@ -837,8 +868,20 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, marg
 		pdf.MultiCell(textWidth, lineHeight, block.text, "", "L", false)
 		if block.notes != "" {
 			pdf.SetFont("Arial", "", fontSize*0.6)
-			pdf.SetXY(margin+textWidth+columnGap, y+noteOffset)
-			pdf.MultiCell(width-textWidth-columnGap, lineHeight, block.notes, "", "L", false)
+			pdf.SetFillColor(255, 255, 0)
+			noteX, noteY := margin+textWidth+columnGap, y+noteOffset
+			noteWidth := width - textWidth - columnGap
+			_, noteFontHeight := pdf.GetFontSize()
+			for i, line := range pdf.SplitLines([]byte(block.notes), noteWidth) {
+				highlightWidth := pdf.GetStringWidth(string(line))
+				if highlightWidth > 0 {
+					highlightY := noteY + float64(i)*lineHeight + (lineHeight-noteFontHeight)/2
+					pdf.Rect(noteX+pdf.GetCellMargin()-highlightPadding, highlightY-highlightPadding,
+						highlightWidth+2*highlightPadding, noteFontHeight+2*highlightPadding, "F")
+				}
+			}
+			pdf.SetXY(noteX, noteY)
+			pdf.MultiCell(noteWidth, lineHeight, block.notes, "", "L", false)
 		}
 		y += height + fontSize*0.07
 	}
@@ -848,7 +891,7 @@ func renderSetlist(pdf *gofpdf.Fpdf, set Set, songTitles map[string]string, marg
 func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, gigFile string, spacing float64, imageOverride string) error {
 	// Create a map for quick song lookup that supports both single and multiple images
 	songMap := make(map[string]map[string]string)
-	songTitles := make(map[string]string)
+	songsByNickname := make(map[string]Song)
 	for _, song := range config.Songs {
 		imageMap := make(map[string]string)
 
@@ -865,7 +908,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		}
 
 		songMap[song.Nickname] = imageMap
-		songTitles[song.Nickname] = song.Title
+		songsByNickname[song.Nickname] = song
 	}
 
 	// No need for temp files cleanup anymore since we're working in-memory
@@ -1140,7 +1183,7 @@ func generatePDF(config *Config, gig *Gig, outputPath string, imagesDir string, 
 		}
 		pdf.AddPage()
 		addFooter(set.Name)
-		renderSetlist(pdf, set, songTitles, margin, footerHeight)
+		renderSetlist(pdf, set, songsByNickname, config.Setlist, margin, footerHeight)
 	}
 
 	// Save PDF

@@ -133,9 +133,13 @@ imageFolder: images
 gigsFolder: gigs
 outputFolder: pdf
 spacing: 7.5  # Optional: spacing between images in mm (default: 5.0)
+setlist:  # Optional: floor setlist settings
+  highlightPadding: 0.5  # Yellow highlight padding in mm (0 disables padding)
+  minFontSize: 32  # Song-title size in pt before preferring wrapping (greater than 0, up to 48)
 songs:
   - nickname: song1
     title: A Song for the Stage  # Optional: display title used on floor setlists
+    setlistNotes: ["Use OD pedal"]  # Optional: notes included on every floor setlist
     image: images/song1.png  # Single image (backward compatibility)
   - nickname: song2
     images:  # Multiple named images
@@ -207,7 +211,13 @@ songs:
 
 By default, each set also gets a single-page, image-free setlist appended at the end of the gig PDF, suitable for placing on the floor onstage. Each page shows the set name and songs in performance order, including songs within groups. Songs use their optional `title` from config.yaml, falling back to the nickname without the image variant suffix when the title is absent or blank. Gig files still reference songs by nickname. Annotations appear horizontally beside their song title, separated by `/`, and wrap within the annotation column when needed.
 
-All song titles within a setlist use the same bold font size, with smaller annotations. The layout starts at 48 pt and reduces all titles together, down to 32 pt, to keep titles and annotations on one line. If they cannot fit at 32 pt, it starts again at 48 pt and allows wrapping rather than shrinking further just to fit the width. Text sizes then shrink together if needed to fit the entire set vertically on one page; this can go below 32 pt for particularly long sets. Set `generateSetlist: false` on an individual set to omit its setlist; omit the property or set it to `true` to include it. Song sheets are generated regardless of this setting. The `--all-songs` reference PDF does not include a floor setlist.
+Add optional `setlistNotes: ["Use OD pedal", "Boost solo"]` to a song in config.yaml for reminders that should always appear on floor setlists. These notes are combined with that song's gig-specific `annotations`, with config notes first, separated by `/`, and highlighted yellow behind the text with a little padding, including each wrapped line. This also applies to grouped songs and image variants. Config notes and yellow highlighting appear only on floor setlists; image song sheets still show only the gig-specific annotations.
+
+Omitting `setlist` entirely (or using `setlist: {}`) uses both defaults: `highlightPadding: 0.5` and `minFontSize: 32`. Each property defaults independently, so setting only one leaves the other at its default.
+
+The `setlist.highlightPadding` option in config.yaml controls the padding on all sides of each highlight, in millimetres (default: `0.5`; use `0` for no padding). It must be a finite, non-negative number and does not change text wrapping or spacing.
+
+All song titles within a setlist use the same bold font size, with smaller annotations. The layout starts at 48 pt and reduces all titles together, down to `setlist.minFontSize` from config.yaml (default: `32` pt), to keep titles and annotations on one line. This setting must be greater than 0 and at most 48. If they cannot fit at that size, it starts again at 48 pt and allows wrapping rather than shrinking further just to fit the width. Text sizes then shrink together if needed to fit the entire set vertically on one page; this can go below the configured minimum for particularly long sets. Set `generateSetlist: false` on an individual set to omit its setlist; omit the property or set it to `true` to include it. Song sheets are generated regardless of this setting. The `--all-songs` reference PDF does not include a floor setlist.
 
 #### Using Image Variants
 

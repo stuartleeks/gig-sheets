@@ -1,9 +1,13 @@
 imageFolder: images
 gigsFolder: gigs
 outputFolder: pdf
+setlist:
+  highlightPadding: 0.5
+  minFontSize: 32
 songs:
     - nickname: song1
       title: A Song for the Stage
+      setlistNotes: ["OD pedal"]
       image: song1.png
     - nickname: song2
       images:

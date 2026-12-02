@@ -116,7 +116,7 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 			}},
 		}
 	}
-	config := &Config{Songs: []Song{{Nickname: "song1", Image: "sheet.png"}}}
+	config := &Config{Songs: []Song{{Nickname: "song1", Image: "sheet.png", SetlistNotes: []string{"Use OD pedal"}}}}
 	render := func(annotated bool) string {
 		outputPath := filepath.Join(dir, "sheet.pdf")
 		if err := generatePDF(config, newGig(annotated), outputPath, dir, "test.yaml", 5, ""); err != nil {
@@ -126,7 +126,20 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read generated PDF: %v", err)
 		}
-		return strings.Join(pdfStreams(t, data), "\n")
+		streams := pdfStreams(t, data)
+		for _, stream := range streams {
+			if strings.Contains(stream, " Do ") && strings.Contains(stream, "Use OD pedal") {
+				t.Error("config setlist notes leaked onto image song sheets")
+			}
+			if strings.Contains(stream, " Do ") && strings.Contains(stream, "1.000 1.000 0.000 rg") {
+				t.Error("floor setlist highlighting leaked onto image song sheets")
+			}
+		}
+		content := strings.Join(streams, "\n")
+		if got := strings.Count(content, "Use OD pedal"); got != 2 {
+			t.Errorf("config notes appear %d times, want once per floor setlist song", got)
+		}
+		return content
 	}
 	plain, annotated := render(false), render(true)
 	imagePlacement := regexp.MustCompile(`q ([0-9.]+) 0 0 [0-9.]+ ([0-9.]+) [0-9.]+ cm /I[^ ]+ Do Q`)
@@ -156,7 +169,7 @@ func TestGeneratePDFWithSongAnnotations(t *testing.T) {
 func pdfStreams(t *testing.T, data []byte) []string {
 	t.Helper()
 	var content []string
-	streams := regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(data, -1)
+	streams := regexp.MustCompile(`(?s)stream\r?\n(.*?)\nendstream`).FindAllSubmatch(data, -1)
 	for _, stream := range streams {
 		reader, err := zlib.NewReader(bytes.NewReader(stream[1]))
 		if err != nil {
@@ -203,9 +216,12 @@ sets:
 songs:
   - nickname: Opening
     title: Overture
+    setlistNotes: ["OD"]
   - nickname: Middle
+    setlistNotes: ["Clean"]
   - nickname: Closing
     title: " "
+    setlistNotes: ["Use OD pedal", "Boost solo"]
 `), &config); err != nil {
 				t.Fatalf("unmarshal config: %v", err)
 			}
@@ -233,7 +249,7 @@ songs:
 			}
 			setlist := streams[2]
 			lastIndex := -1
-			for _, text := range []string{"(First set)", "(Overture)", "(V:Ruth)", "(Middle)", "(V:Stuart / Capo 2)", "(Closing)"} {
+			for _, text := range []string{"(First set)", "(Overture)", "(OD / V:Ruth)", "(Middle)", "(Clean / V:Stuart / Capo 2)", "(Closing)", "(Use OD pedal / Boost solo)"} {
 				index := strings.Index(setlist, text)
 				if index <= lastIndex {
 					t.Errorf("missing or out-of-order text %s", text)
@@ -248,7 +264,10 @@ songs:
 			if !strings.Contains(setlist, "48.00 Tf") {
 				t.Error("short setlist does not use large song text")
 			}
-			for _, pair := range [][2]string{{"Overture", "V:Ruth"}, {"Middle", "V:Stuart / Capo 2"}} {
+			if !strings.Contains(setlist, "1.000 1.000 0.000 rg") || strings.Count(setlist, "re f") != 3 {
+				t.Error("expected yellow backgrounds for the three note blocks only")
+			}
+			for _, pair := range [][2]string{{"Overture", "OD / V:Ruth"}, {"Middle", "Clean / V:Stuart / Capo 2"}, {"Closing", "Use OD pedal / Boost solo"}} {
 				titleX, titleY := pdfTextPosition(t, setlist, pair[0])
 				noteX, noteY := pdfTextPosition(t, setlist, pair[1])
 				if noteX <= titleX || math.Abs(noteY-titleY) > 0.02 {
@@ -288,7 +307,7 @@ func TestFloorSetlistWrapsAnnotationsBesideTitle(t *testing.T) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(false, 0)
 	pdf.AddPage()
-	renderSetlist(pdf, set, nil, 10, 15)
+	renderSetlist(pdf, set, nil, SetlistConfig{}, 10, 15)
 	var output bytes.Buffer
 	if err := pdf.Output(&output); err != nil {
 		t.Fatalf("output PDF: %v", err)
@@ -297,6 +316,13 @@ func TestFloorSetlistWrapsAnnotationsBesideTitle(t *testing.T) {
 	titleX, titleY := pdfTextPosition(t, content, "Opening")
 	_, closingY := pdfTextPosition(t, content, "Closing")
 	lines := regexp.MustCompile(`([0-9.]+) ([0-9.]+) Td \(([^)]*)\)`).FindAllStringSubmatch(content, -1)
+	highlights := regexp.MustCompile(`([0-9.]+) ([0-9.]+) ([0-9.]+) (-[0-9.]+) re f`).FindAllStringSubmatch(content, -1)
+	font := regexp.MustCompile(`/F\S+ ([0-9.]+) Tf`).FindStringSubmatch(content)
+	if len(font) != 2 {
+		t.Fatal("PDF missing set heading font")
+	}
+	noteFontSize, _ := strconv.ParseFloat(font[1], 64)
+	pdf.SetFont("Arial", "", noteFontSize)
 	noteLines := 0
 	for _, line := range lines {
 		x, _ := strconv.ParseFloat(line[1], 64)
@@ -311,9 +337,27 @@ func TestFloorSetlistWrapsAnnotationsBesideTitle(t *testing.T) {
 		if noteLines == 1 && (math.Abs(y-titleY) > 0.02 || !strings.HasPrefix(line[3], "FirstNote")) {
 			t.Error("first wrapped annotation line is not aligned with its title")
 		}
+		if noteLines <= len(highlights) {
+			highlight := highlights[noteLines-1]
+			highlightX, _ := strconv.ParseFloat(highlight[1], 64)
+			highlightY, _ := strconv.ParseFloat(highlight[2], 64)
+			highlightWidth, _ := strconv.ParseFloat(highlight[3], 64)
+			highlightHeight, _ := strconv.ParseFloat(highlight[4], 64)
+			padding := 0.5 * 72 / 25.4
+			wantWidth := pdf.GetStringWidth(line[3])*72/25.4 + 2*padding
+			wantHeight := noteFontSize + 2*padding
+			if math.Abs(highlightX-(x-padding)) > 0.02 || math.Abs(highlightY-(y+0.8*noteFontSize+padding)) > 0.02 ||
+				math.Abs(highlightWidth-wantWidth) > 0.1 || math.Abs(-highlightHeight-wantHeight) > 0.02 {
+				t.Errorf("highlight does not have even padding around text %q: X %.2f, width %.2f, height %.2f; want X %.2f, width %.2f, height %.2f",
+					line[3], highlightX, highlightWidth, -highlightHeight, x-padding, wantWidth, wantHeight)
+			}
+		}
 	}
 	if noteLines < 2 || !strings.Contains(content, "LastNote") {
 		t.Error("long annotation did not wrap completely beside its title")
+	}
+	if !strings.Contains(content, "1.000 1.000 0.000 rg") || len(highlights) != noteLines {
+		t.Error("expected a yellow background for each wrapped annotation line, and none for titles")
 	}
 }
 
@@ -328,7 +372,7 @@ func TestFloorSetlistFitsOnePage(t *testing.T) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(false, 0)
 	pdf.AddPage()
-	renderSetlist(pdf, set, nil, 10, 15)
+	renderSetlist(pdf, set, nil, SetlistConfig{}, 10, 15)
 	if err := pdf.Error(); err != nil {
 		t.Fatalf("render setlist: %v", err)
 	}
@@ -372,7 +416,7 @@ func TestFloorSetlistPrefersReadableUnwrappedTitles(t *testing.T) {
 			pdf := gofpdf.New("P", "mm", "A4", "")
 			pdf.SetAutoPageBreak(false, 0)
 			pdf.AddPage()
-			renderSetlist(pdf, set, map[string]string{"long": tt.title}, 10, 15)
+			renderSetlist(pdf, set, map[string]Song{"long": {Title: tt.title}}, SetlistConfig{}, 10, 15)
 			var output bytes.Buffer
 			if err := pdf.Output(&output); err != nil {
 				t.Fatalf("output PDF: %v", err)
@@ -418,6 +462,104 @@ func TestFloorSetlistPrefersReadableUnwrappedTitles(t *testing.T) {
 						t.Error("annotation wrapped instead of staying beside its title")
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestGeneratePDFSetlistSettings(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		padding  float64
+		fontSize float64
+	}{
+		{name: "missing setlist uses defaults", padding: 0.5, fontSize: 33},
+		{name: "empty setlist uses defaults", settings: "setlist: {}\n", padding: 0.5, fontSize: 33},
+		{name: "padding only keeps default minimum", settings: "setlist:\n  highlightPadding: 1.25\n", padding: 1.25, fontSize: 33},
+		{name: "minimum only keeps default padding", settings: "setlist:\n  minFontSize: 34.5\n", padding: 0.5, fontSize: 48},
+		{name: "larger padding and higher minimum", settings: "setlist:\n  highlightPadding: 1.25\n  minFontSize: 34.5\n", padding: 1.25, fontSize: 48},
+		{name: "zero padding and fractional minimum", settings: "setlist:\n  highlightPadding: 0\n  minFontSize: 33.1\n", padding: 0, fontSize: 33.1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(configPath, []byte(tt.settings+"songs: []\n"), 0600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			config, err := loadConfig(configPath)
+			if err != nil {
+				t.Fatalf("load config: %v", err)
+			}
+			gig := &Gig{Name: "Settings", Sets: []Set{{Name: "Set", Songs: []SetSongItem{
+				{Song: strings.Repeat("W", 17)},
+				{Song: "Short song", Annotations: []string{"OD"}},
+			}}}}
+			path := filepath.Join(dir, "settings.pdf")
+			if err := generatePDF(config, gig, path, dir, "test.yaml", 5, ""); err != nil {
+				t.Fatalf("generate PDF: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read PDF: %v", err)
+			}
+			streams := pdfStreams(t, data)
+			if len(streams) == 0 {
+				t.Fatal("PDF contains no streams")
+			}
+			setlist := streams[len(streams)-1]
+			fontSize := 0.0
+			foundSong := false
+			for _, token := range regexp.MustCompile(`/F\S+ ([0-9.]+) Tf|\(Short song\)`).FindAllStringSubmatch(setlist, -1) {
+				if token[1] != "" {
+					fontSize, _ = strconv.ParseFloat(token[1], 64)
+				} else {
+					foundSong = true
+					break
+				}
+			}
+			if !foundSong || math.Abs(fontSize-tt.fontSize) > 0.01 {
+				t.Errorf("song font size = %.2f (found: %v), want %.2f", fontSize, foundSong, tt.fontSize)
+			}
+			highlight := regexp.MustCompile(`([0-9.]+) ([0-9.]+) ([0-9.]+) (-[0-9.]+) re f`).FindStringSubmatch(setlist)
+			if len(highlight) != 5 {
+				t.Fatal("PDF missing note highlight")
+			}
+			x, _ := strconv.ParseFloat(highlight[1], 64)
+			width, _ := strconv.ParseFloat(highlight[3], 64)
+			height, _ := strconv.ParseFloat(highlight[4], 64)
+			textX, _ := pdfTextPosition(t, setlist, "OD")
+			measure := gofpdf.New("P", "mm", "A4", "")
+			measure.SetFont("Arial", "", tt.fontSize*0.6)
+			padding := tt.padding * 72 / 25.4
+			wantWidth := measure.GetStringWidth("OD")*72/25.4 + 2*padding
+			wantHeight := tt.fontSize*0.6 + 2*padding
+			if math.Abs(x-(textX-padding)) > 0.02 || math.Abs(width-wantWidth) > 0.02 || math.Abs(-height-wantHeight) > 0.02 {
+				t.Errorf("highlight does not use configured padding %.2f mm: X %.2f, width %.2f, height %.2f", tt.padding, x, width, -height)
+			}
+		})
+	}
+}
+
+func TestLoadConfigRejectsInvalidSetlistSettings(t *testing.T) {
+	for _, setting := range []string{
+		"highlightPadding: -0.5",
+		"highlightPadding: .nan",
+		"highlightPadding: .inf",
+		"minFontSize: 0",
+		"minFontSize: -1",
+		"minFontSize: 49",
+		"minFontSize: .nan",
+		"minFontSize: .inf",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("setlist:\n  "+setting+"\n"), 0600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), strings.SplitN(setting, ":", 2)[0]) {
+				t.Fatalf("load config error = %v, want error naming invalid setting", err)
 			}
 		})
 	}
